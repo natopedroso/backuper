@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
 const { execSync } = require("child_process");
 const readline = require("readline");
 
@@ -8,8 +9,38 @@ const backupsDir = path.join(projectRoot, "backups");
 const configExample = path.join(projectRoot, "config.js.example");
 const configFile = path.join(projectRoot, "config.js");
 const supervisorDir = path.join(projectRoot, "supervisor");
-const supervisorFile = path.join(supervisorDir, "backuper.conf");
-const systemSupervisorFile = "/etc/supervisor/conf.d/backuper.conf";
+const systemSupervisorDir = "/etc/supervisor/conf.d";
+const legacySupervisorFile = path.join(systemSupervisorDir, "backuper.conf");
+
+function getInstanceName(directory, legacyConfig = "") {
+  const legacyDirectory = legacyConfig.match(/^directory\s*=\s*(.+)\s*$/m);
+  if (
+    /^\[program:backuper\]\s*$/m.test(legacyConfig) &&
+    legacyDirectory &&
+    path.resolve(legacyDirectory[1].trim()) === directory
+  ) {
+    return "backuper";
+  }
+
+  const label = path.basename(directory).toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 32) || "instance";
+  const suffix = crypto.createHash("sha256").update(directory).digest("hex").slice(0, 12);
+  return `backuper-${label}-${suffix}`;
+}
+
+function getSupervisorInstance() {
+  const directory = fs.realpathSync(projectRoot);
+  const legacyConfig = isLinux() && fs.existsSync(legacySupervisorFile)
+    ? fs.readFileSync(legacySupervisorFile, "utf8")
+    : "";
+  const name = getInstanceName(directory, legacyConfig);
+
+  return {
+    directory,
+    name,
+    localFile: path.join(supervisorDir, `${name}.conf`),
+    systemFile: path.join(systemSupervisorDir, `${name}.conf`),
+  };
+}
 
 function run(command, message) {
   if (message) {
@@ -309,24 +340,23 @@ async function configureConfigInteractive() {
   }
 }
 
-function createSupervisorConfig() {
+function createSupervisorConfig(instance) {
   ensureDir(supervisorDir);
 
-  const projectPath = projectRoot.replace(/\\/g, "/");
   const conf = [
-    "[program:backuper]",
-    `directory=${projectPath}`,
+    `[program:${instance.name}]`,
+    `directory=${instance.directory}`,
     "command=node index.js",
     "autostart=true",
     "autorestart=true",
-    "stderr_logfile=/var/log/backuper.err.log",
-    "stdout_logfile=/var/log/backuper.out.log",
+    `stderr_logfile=/var/log/${instance.name}.err.log`,
+    `stdout_logfile=/var/log/${instance.name}.out.log`,
     "user=root",
     "",
   ].join("\n");
 
-  fs.writeFileSync(supervisorFile, conf, "utf8");
-  console.log(`Supervisor config generated: ${supervisorFile}`);
+  fs.writeFileSync(instance.localFile, conf, "utf8");
+  console.log(`Supervisor config generated: ${instance.localFile}`);
 }
 
 function installSupervisorIfNeeded() {
@@ -356,7 +386,7 @@ function installSupervisorIfNeeded() {
   throw new Error("Unsupported package manager. Install supervisor manually.");
 }
 
-function configureSystemSupervisor() {
+function configureSystemSupervisor(instance) {
   if (!isLinux()) {
     console.log("Skipping system supervisor setup: Linux only.");
     return;
@@ -369,31 +399,32 @@ function configureSystemSupervisor() {
 
   installSupervisorIfNeeded();
 
-  fs.copyFileSync(supervisorFile, systemSupervisorFile);
-  console.log(`Supervisor config copied to: ${systemSupervisorFile}`);
+  fs.copyFileSync(instance.localFile, instance.systemFile);
+  console.log(`Supervisor config copied to: ${instance.systemFile}`);
 
   run("supervisorctl reread", "Reloading supervisor configs...");
   run("supervisorctl update", "Applying supervisor updates...");
 
   try {
-    run("supervisorctl restart backuper", "Restarting backuper process...");
+    run(`supervisorctl restart ${instance.name}`, `Restarting ${instance.name} process...`);
   } catch {
-    run("supervisorctl start backuper", "Starting backuper process...");
+    run(`supervisorctl start ${instance.name}`, `Starting ${instance.name} process...`);
   }
 
-  run("supervisorctl status backuper", "Checking backuper process status...");
+  run(`supervisorctl status ${instance.name}`, `Checking ${instance.name} process status...`);
 }
 
-function printNextSteps() {
+function printNextSteps(instance) {
   console.log("\nSetup completed successfully.\n");
+  console.log(`Supervisor instance: ${instance.name}`);
   console.log("Next steps:");
   console.log("1) Edit config.js with your database and backup settings.");
   console.log("2) For local run with supervisor (development):");
   console.log("   npm run start:supervisor");
   console.log("3) On Linux as root, this installer already configures system supervisor automatically.");
   console.log("4) If you ran without root, configure manually with:");
-  console.log("   sudo cp supervisor/backuper.conf /etc/supervisor/conf.d/backuper.conf");
-  console.log("   sudo supervisorctl reread && sudo supervisorctl update && sudo supervisorctl restart backuper");
+  console.log(`   sudo cp ${instance.localFile} ${instance.systemFile}`);
+  console.log(`   sudo supervisorctl reread && sudo supervisorctl update && sudo supervisorctl restart ${instance.name}`);
 }
 
 async function main() {
@@ -403,12 +434,17 @@ async function main() {
   run("npm install", "Installing dependencies...");
   ensureConfigFile();
   await configureConfigInteractive();
-  createSupervisorConfig();
-  configureSystemSupervisor();
-  printNextSteps();
+  const instance = getSupervisorInstance();
+  createSupervisorConfig(instance);
+  configureSystemSupervisor(instance);
+  printNextSteps(instance);
 }
 
-main().catch((error) => {
-  console.error("\nInstallation failed:", error.message);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((error) => {
+    console.error("\nInstallation failed:", error.message);
+    process.exit(1);
+  });
+}
+
+module.exports = { getInstanceName };

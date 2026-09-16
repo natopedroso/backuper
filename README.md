@@ -15,7 +15,14 @@ It backups a database and directories and uploads to a cloud service.
 cd /var
 git clone https://github.com/natopedroso/backuper
 cd backuper
+node install.js
 ```
+
+On Linux, run `sudo node install.js` to register the process with system Supervisor.
+Each installation directory gets its own stable Supervisor program name, config file
+in `/etc/supervisor/conf.d/`, and log files in `/var/log/`. Running the installer
+again in the same directory updates that instance. An existing legacy
+`backuper.conf` is reused when it points to the same directory.
 
 ## Configure
 ```bash
@@ -39,29 +46,10 @@ cache
 ```
 
 ## SUPERVISOR CONFIG
-```bash
-nano /etc/supervisor/conf.d/backuper.conf
-```
 
-### Copy and paste the following code:
-```bash
-[program:backuper]
-directory=/var/backuper
-command=node index
-autostart=true
-autorestart=true
-stderr_logfile=/var/log/backuper.err.log
-stdout_logfile=/var/log/backuper.out.log
-user=root
-```
-save the file and exit.
-
-### Reread Update and Restart supervisor
-```bash
-supervisorctl reread
-supervisorctl update
-supervisorctl restart backuper
-```
+The installer prints the generated instance name and the commands to register it
+manually if it was run without root privileges. Run `supervisorctl status` to see
+all installed instances. Use the printed instance name with `supervisorctl restart`.
 
 # USING RCLONE
 
@@ -102,7 +90,6 @@ config: {
     ...
 }
 ```
-
 
 
 
